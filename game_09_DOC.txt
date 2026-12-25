@@ -1,0 +1,471 @@
+==============================================================================
+GAME 09 INTERPRETER
+Source: ASCII, Vol. 5, No. 6, June 1981, pp. 90-93
+Super System Software 2 -- Author: Makoto Fujiwara
+Editing, additional material added: Dave Hassler
+==============================================================================
+
+RUNNING THE FASTEST GAME INTERPRETER ON THE ULTIMATE 8-BIT MICROPROCESSOR,
+THE 6809
+------------------------------------------------------------------------------
+Introducing GAME09, a GAME interpreter for the 6809--often called the ultimate
+8-bit microprocessor. Compared to the benchmark tests in the April 1981 issue
+of this magazine, this interpreter is currently the fastest GAME
+implementation available.
+
+
+TABLE 1
+------------------------------------------------------------------------------
+RUGG-FELDMAN BENCHMARKS (time in seconds, 1 MHz CPU clock speed)
+(1-GAME 09 vs. 2-GAME65 (6502) vs. 3-GAME-III (6800)
+   vs. 4-Nakamozu Tiny BASIC (6800) vs. 5-Microsoft 6809 Extended BASIC)
+
+Test	Time1	Time2	Time3	Time4	Time5
+----	-----	-----	-----	-----	-----
+1	  0.9	  1.1	  1.4	  1.0	  1.3
+2	  3.1	  3.2	  3.5	  6.8	  9.5
+3	  5.7	  6.6	  7.5	 12.7	 18.3
+4	  5.0	  7.1	  8.0	 11.9	 19.9
+5	  6.5	  8.6	  9.7	 15.9	 21.5
+6	 11.6	 14.3	 16.7	 24.3	 30.7
+7	 16.4	 19.1	 22.4	 35.3	 43.6
+----	-----	-----	-----	-----	-----
+TOTAL	 49.2	 60.0	 69.2	107.9	144.8
+
+
+Another major feature is that the entire program is position-independent*
+(relocatable), meaning it can run at any arbitrary address anywhere within the
+64 KB memory space.
+
+Of course, the syntax remains identical to the original GAME**, with the
+single added extension being automatic line numbering (similar to AUTO in
+BASIC). To enter automatic line numbering mode, type /N start, interval at the
+command prompt (note that on some systems, / is displayed as the yen symbol).
+Both the start and interval parameters are optional; the defaults are 1000 and
+10, respectively.
+
+To exit this mode, press RETURN immediately after the line number and space
+printed by GAME. If you move the cursor back to right after the line number
+using Backspace ($08) and press RETURN, that line is deleted and automatic
+line numbering continues.
+
+To cancel a line during keyboard input, press CAN ($18 - CTRL-X). If you are
+in automatic line numbering mode, the interpreter will reprint the same line
+number and wait for input again. The addresses within the GAME interpreter
+where these control characters are used are shown in Table 2.
+
+( * Not entirely. As modified for my I/O, and the addition of a sign-on
+  message, a few places require manual editing. See PORTING TO OTHER SYSTEMS
+  and Appendix B.
+ ** See Appendix A for list of commands, statements, and functions,
+  plus language description)
+
+
+TABLE 2: CONTROL CHARACTERS
+------------------------------------------------------------------------------Name            Address     Data
+Backspace       7F5         08
+                80C         08
+CANCEL (CTRL-X) 7FF         18
+
+
+OPTIMIZATION STRATEGIES FOR GAME09
+------------------------------------------------------------------------------
+For a GAME interpreter, however, size aside, execution speed is everything.
+Understanding its operation to some degree and optimizing it is desirable. We
+applied the following techniques:
+
+1. Replace direct-page locations used as pointers with internal registers
+   (X, Y, D).
+2. Map the two stack pointers (U and S) to GAME III's first and second stacks:
+   S is used for machine-language subroutine links, temporary saves, and local
+   subroutine variables; U is used for FOR-NEXT and DO-UNTIL loop control,
+   subroutine links, and arithmetic workspace.
+3. Make effective use of 16-bit arithmetic and memory-reference instructions.
+4. Build a 16-bit multiplication subroutine using the 8-bit MUL instruction.
+5. Use bit shifts when dividing by 2.
+6. Make heavy use of post-increment and pre-decrement addressing.
+
+Using these methods, it is possible to speed up the code without necessarily
+understanding every detail of the entire program. Also, because 6809
+instructions are more macro-like (each instruction does more work) than 6800
+instructions, rewriting the code this way improves overall readability and
+makes further optimization possible.
+
+The main uses of the X, Y, and D registers are:
+- X register: Text pointer for the currently executing GAME program; work
+              pointer during binary-to-decimal conversion.
+- Y register: Secondary pointer during EDIT; constant pointer during
+              binary-to-decimal conversion; address of the variable in
+              assignment statements.
+- D register: Arithmetic accumulator; source contents during source parsing.
+
+
+POSITION-INDEPENDENT (RELOCATABLE) PROGRAMMING
+------------------------------------------------------------------------------
+One of the greatest strengths of the 6809 is how easily you can write programs
+that execute properly no matter where they are loaded in memory. This is
+supported by:
+- Long relative branch instructions (LBRA, LBSR, LBEQ, etc.)
+- Program-counter relative addressing (...,PCR)
+- Transfer/exchange instructions targeting PC (TFR, EXG)
+- The Direct Page (DP) register
+
+Using ...,PCR for all fixed-address RAM workspace slows down execution
+somewhat, so the DP register is used instead. There are two approaches to
+using the Direct Page. In this GAME interpreter, we chose the fixed
+DP method. Thus, no matter where the program is loaded, $0000-$00FF is used
+as the work area.
+
+Similarly, $0100-$01FF is fixed as the stack area. If you want to relocate
+these areas, the addresses to patch in the interpreter are listed below, covering initial DP setup, the base address for variables A-Z, the
+line input buffer, binary-to-decimal conversion workspace, and stack
+initialization.
+
+
+HOW TO USE THE DIRECT PAGE (DP)
+------------------------------------------------------------------------------
+- Fixed DP ($0000-$FFFF):
+  Only the PROGRAM region moves while DP stays fixed (the 6800-style
+  approach). Even here, relocating DP only requires a few patches, making
+  porting easy. Well-suited for ROM.
+
+- Relocatable DP ($0000-$FFFF):
+  The relative position between PROGRAM and DP stays constant. Requires
+  techniques like TFR PC,D / TFR A,DP, but allows the entire program to be
+  modularized--convenient when embedded in a larger system. Limited to RAM,
+  and the lowest DP address is often restricted to a multiple of 256.
+
+
+CHANGING THE DP (DIRECT PAGE) REGISTER
+------------------------------------------------------------------------------
+(All current data bytes are 0)
+
+Name/Meaning	Address         Name/Meaning		Address
+Set DP          0206, 0218      ???			0749
+Bin-to-dec work 0318, 0322      Input buffer pointer    0700, 0805           
+System idx base 0497					0816, 0818
+                            				082F, 0837
+
+PORTING TO OTHER SYSTEMS
+------------------------------------------------------------------------------
+Finally, here is how to handle external I/O when porting to another system.
+The system on which this GAME interpreter was developed has a ROM monitor from
+$F000 to $FBFF and an ACIA for the console terminal at $FCF4. The external I/O
+listing in Figure 6 is written for this system:
+
+- OUTBBB ($084A): Outputs the character in Accumulator B.
+- INPBBB ($084D): Inputs a single character and returns it in Accumulator B.
+- TSTBRK ($0850): Pauses on Control-W ($17); returns with Carry set if BREAK
+                  key is pressed, and Carry cleared otherwise.*
+
+None of these routines may alter the X register, U pointer, or DP register.
+When porting to another system, connect your own three routines to the 9 bytes
+starting at $084A, and strictly observe those register restrictions. Also, in
+TSTBRK, be sure to clear Carry whenever BREAK is not pressed, and avoid slow
+routines since it is called continuously while a user program is running.
+
+( * As most modern (2026) keyboards lack a BREAK key, I have rewritten
+    the TSTBRK routine to pause on CTRL-W and then break if CTRL-C is pressed.
+    See Appendix B.)
+
+
+STEP-BY-STEP SETUP (WHEN RAM $0000-$01FF IS AVAILABLE)
+------------------------------------------------------------------------------
+1. The interpreter is approximately 1.5 KB, so choose a RAM area large enough
+   to hold it, and choose a non-overlapping start address for the user
+   program.
+2. Enter the dump list* starting at your chosen interpreter start address.
+3. Connect your 1-character output, 1-character input, and break-check
+   routines to the 9 bytes at interpreter start address + $064A.
+4. Write the user program start address into interpreter start address + $A.
+5. Cold start is at interpreter start address, and hot start is at
+   interpreter start address + 3.
+
+( * In the PDF that contains the hex dump listing, there is a printing flaw
+    at $0778 that took me a day to find and fix.  That line should read:
+	0778  17 FE B8 16 FB E7 E6 E4    The E7 looks like F7, but is NOT.
+    The included hex dump file has this fixed.)
+
+
+TABLE 5: USER-MODIFIABLE LOCATIONS
+------------------------------------------------------------------------------
+Meaning/Name        Address     Current Data
+Program start       020A        1000
+RAM end*            0210        BFFF   (* set to $6FFF in included files)
+S stack             0226        0180
+                    0259        0180
+U stack             0229        0200
+
+
+FIGURE 7: CURRENT SYSTEM MEMORY MAP (in original ASCII magazine PDF)
+------------------------------------------------------------------------------
+Address     Area
+$0000       Direct Page / Work Area
+$0004       (System area)
+$0080       Variable Area (A-Z)
+$0095       Scratch
+$00DE       Input Buffer / Unused
+$0100       U Stack Area
+$0180       S Stack Area
+$0200       Cold Start / Hot Start / GAME Interpreter
+$0849       One-line input subroutine
+$0853       External I/O connection (9 bytes: Break Check, Character Output,
+            Character Input)
+$1000       User Program Area
+$BFFF       RAM End
+
+
+REFERENCES
+------------------------------------------------------------------------------
+- "A New Language for Microcomputers -- GAME" -- ASCII, July 1978
+- "GAME Apple Compiler" -- ASCII, April 1980
+- "Benchmark Tests Follow-up" -- ASCII, April 1981
+- "Motorola M6809 Preliminary Programming Manual"
+
+Copyright Notice:
+This program may not be used without the permission of ASCII Publishing Co.,
+Ltd., except for your personal use. COPYRIGHT (C) 1981 ASCII Publishing.
+
+
+HEX DUMP CHECKSUM METHOD
+------------------------------------------------------------------------------
+For the hex dump listed in the ASCII Magazine article, the checksum is the
+  lower byte (low 8 bits) of the sum of the 8 data bytes across the row.
+
+( * There is no checksum column in the included text file of the hex dump.)
+
+
+APPENDIX A: GAME COMMANDS, STATEMENTS, FUNCTION, CONDITIONS
+------------------------------------------------------------------------------
+### System Commands
+LIST ALL:	0
+LIST FROM:	n/	200/
+RUN:		#=1
+RUN FROM: 	#=n	#=300	(GOTO 300)
+NEW:		&=0
+OPEN FILE:	&:0)=$FF	Sets the EOF mark ($FF)
+LOCK FILE: 	&:0)=$F0	Sets EOF mark to locked ($F0)
+SEARCH END: 	&==		Sets PG pointer to the addr of EOF mark
+CHNG PG BEG: 	=$1000		Sets the PG pointer to the spec addr, 
+				  sets the PG pointer from there to EOF mark
+CHNG RAM END: 	*=n		Sets RAM pointer to that addr
+
+### Output Commands
+PR LEFT: 	?=(exp)		(PRINT)
+PR RIGHT:	?(n)=(exp)	(TAB) n spaces from last TAB (5<=n<=255)
+PR 4HEX: 	??=(exp)	Output in 4-dig hexadecimal
+PR 2HEX: 	?$=(exp)	Output as 2-dig hex number
+PR CHR:		$=n		Outputs a single ASCII character n.
+TAB: 		.=n		(0<=n<=255)
+CRLF: 		/		Output a newline (CHR$13,CHR$10).
+PR string:	"string"	No PR symbol (can be l/c, used with labels).
+
+### Input Commands
+INPUT: 		(var)=?		Input line, eval exp, use as constant.
+INPUT CHR: 	(var)=$		Input single char, use ASCII code as low byte
+				  (upper byte is 0).
+### Statements & Flow Control
+LET: 		(var)=(exp)	Assigns expression to variable.
+GOTO:		#=n		Jumps to line number (does nothing if n=0).
+END (STOP): 	#=-1		Ends program. Mandatory to avert crash.
+GOSUB:		!=n		Push position to stack, jump to line number.
+RETURN:		]		Get line # from stack and return there.
+ML CALL:	>=n		Call a subroutine at the spec. addr.
+				  (does nothing if n=0; returns w/ AccA high
+				   byte and AccB low byte loaded into
+				   variable >).
+IF:	     ;=(exp) (stmt)...	If (exp) is true, execute remaining stmts
+FOR-TO: 	var=(m),(n)	As in BASIC, loop with m low limit, n high
+NEXT (STEP):	@=var+n		Assigns value to the control variable, as in
+				  BASIC; ** no neg. step. **
+DO: 		@		Marks beginning of loop.
+UNTIL: 		@=(exp)		Jumps to line after DO until (exp) is true.
+				  Expression must be in parentheses. Use
+				  for negative step. (or use IF)
+
+### Other Commands
+REMARK:		any char	Char precedes a comment. Must immediately
+				  follow line # (no space)    10'REMARK
+DIM:		A=&+1 B=A+20	Sets variable A to addr of EOP+1. B is set to
+				  10 16-bit words after A. For indexing,
+				  as well as array.
+
+### Functions
+SET RND		'	'=n	Set PRNG with a number.
+RND		'	v='n	Used in assignment: A='n  gives 1-19 in A
+				  if n=19.  n must be 2-255.
+NEGATE		-		-1, -A
+ABS		+		+A, +(C*Z)
+MOD		%		R=%(A/2), R=%B  The remainder of the last
+				  division done to get B (eg, B=F/7)
+NEGATE (rela.)	#		#(A>B)+(C<3)   If the term to the right is
+				  false (0), it is converted to true (1);
+				  if it is true (non-zero), it is converted
+				  to false (0).
+### Numbers, Arrays, Math
+DECIMAL CONSTANTS		-32768 - 0 - 32767
+
+HEXADECIMAL CONSTANTS		$0000 - $FFFF  e.g., $2E, $3F1
+						-1 = $FFFF, -256 = $FF00
+ASCII CONSTANTS			A single character.
+
+VARIABLE NAMES			A-Z and their long forms, plus a few special
+				characters.  Long form: a string of letters.
+				ALPHA is the same as A; BETA is the same as B.
+
+(DIRECT) VARIABLES		A-Z and a few special characters
+
+INDIRECT 2-BYTE VARIABLES	variable-name(n) : A(3), B(J+2)
+			        n is an arithmetic expression
+				The 2 bytes whose address is (value of the
+				variable + 2*n)
+
+INDIRECT 1-BYTE VARIABLES	variable-name:(n) : C:3), Z:-2)
+				The 1 byte whose address is (value of the
+				variable + n)
+BINARY OPERATORS
+Addition   +	Subtraction   -     Multiplication   *     Division   /
+
+<Relational> (true = 1, false = 0)
+  Equal                 =      Not equal             <>
+  Greater than          >      Greater than or equal >=
+  Less than             <      Less than or equal    <=
+
+  Parentheses ( ) always take priority. Unary operators are executed
+  before binary operators; among unary operators, the innermost is
+  executed first. Binary operators are executed from left to right.
+
+
+SIGN OF NUMBERS
+  All calculation is handled as 2-byte binary numbers. Of these, the
+  operations that treat the value specially as a signed binary number
+  in two's complement representation are: division (/), complement (-),
+  absolute value (+), magnitude comparison (>, <, >=, <=), and decimal
+  output of statements (?=). In all other cases, either interpretation
+  (signed or unsigned) can be used.
+
+ARRAYS
+  These are indirect variables.  E.g.., F=1,5 A:F)=0 @=F+1 clears array A.
+  Define the starting address as any valid location in RAM.  A=&+1 will
+  place A:0) one byte past the end of the program; B=$7D00 will place the
+  start of the 16-bit array B(0) at decimal 32000.
+
+### Operation
+	LINE NUMBERS		1 - 32767
+
+Multiple statements/line: Yes, statements separated by a space.
+Numbers may be decimal or hex ($)
+
+LINE STRUCTURE
+  1) Direct execution form
+       <statement> b <statement> b ... b <statement> [CR]
+       (b is one or more blank characters)
+
+  2) Program form
+     2.1) Comment line (not executed)
+       <line number>z string of characters [CR]
+       (z is a character other than a blank; see below)
+     2.2) Executable line
+       <line number> b <statement> b <statement> ...... b <statement> [CR]
+
+  3) Deleting a line
+       <line number> [CR]
+       (Also, if a line with the same line number is entered again,
+       the line is updated to the newly entered one.)
+
+
+APPENDIX B: ROUTINES FOR INPUT, OUTPUT AND BREAK TEST
+------------------------------------------------------------------------------
+In my little 6809 SBC computer, I have RAM from $0000-$7FFF, ACIA at $A000,
+and ROM from $C000-$FFFF.  When assembled, this patch provide I/O and a 
+procedure to test for a pause (CTRL-W) or break (CTRL-C).  CTRL-W must be
+used first, then a warm start occurs if the next character input is CTRL-C.
+The location of the start of TSTBRK must not be moved; OUTBBX and INPBBX
+may start anywhere after TSTBRK.
+
+ACIAC	EQU	$A000
+ACIAD	EQU	$A001
+
+	ORG	$084A
+
+	BRA	OUTBBX
+	NOP
+	BRA	INPBBX
+	NOP
+
+TSTBRK	PSHS	A
+        LDA     ACIAC
+        BITA    #$11		FRAMING ERROR?
+        BEQ     TSTBR2		NO
+        BITA    #$10
+        BNE     BRK		YES
+Z0860   LDA     ACIAD		GET CHAR
+        CMPA    #$17		IS CTRL-W?
+	BNE	TSTBR2		NO, DONE
+BRK4	LDA	ACIAC		YES, WAIT TO GET ANOTHER CHAR
+	ASRA			(HALTS ANY OUTPUT)
+	BCC	BRK4
+	LDA	ACIAD
+	CMPA	#$03		IS CTRL-C?
+	BNE	TSTBR2		NO, DONE WITH WAIT
+BRK	ORCC	#$01		YES, DO 6809 SEC
+	PULS	PC,A		...AND BACK WITH BRK
+TSTBR2	ANDCC	#$FE		DO 6809 CLC
+        PULS    PC,A		...AND BACK W/O BRK
+
+	ORG	$087B
+
+OUTBBX	PSHS	A		SAVE A
+	TFR	B,A		CHAR TO A
+	BSR	PUTC		GO DO CHAR OUTPUT
+	PULS	A		RETRIEVE ORIG A
+	RTS			...AND BACK
+
+PUTC	PSHS	B		SAVE ACCB
+PC1	LDB	ACIAC		SEE IF EMPTY (BIT 1)
+	BITB	#2		IS IT?
+	BEQ	PC1		NO, KEEP WAITING
+	STA	ACIAD		YES, SEND CHAR
+	PULS	B		RETRIEVE B
+	RTS			...AND BACK
+
+INPBBX	PSHS	A		SAVE ACCA
+IB1	LDA	ACIAC		WAIT ON REGISTER (BIT 0)
+	ASRA			SHOVE BIT 0 TO CARRY
+	BCC	IB1		IF CLEAR, KEEP WAITING
+	LDA	ACIAD		IF SET, GET CHAR
+	ANDA	#$7F		STRIP PARITY BIT
+	CMPA	#8		IS BACKSPACE?
+	BEQ	IB2		YES, SKIP IT, GO AGN
+	CMPA	#$7F		OR DEL?
+	BNE	IB3		NO, DONE
+IB2	LDA	#$08		YES, REPLACE WITH BS
+IB3	TFR	A,B		TXFR CHAR TO B
+	BSR	OUTBBX		ECHO IT
+	PULS	A		RETRIEVE A
+	RTS			ALL DONE
+
+
+APPENDIX C: CREDIT WHERE CREDIT IS DUE
+------------------------------------------------------------------------------
+To my own version, I have added the following code and changed the instruction
+at $0200 (cold start):
+
+OUTSTR	EQU	$0365		PRINTS ZERO-TERMINATED STRING
+
+	ORG	$0200
+
+	JMP	$08B1		CHANGE COLD START, POINT TO SIGN-ON MSG
+
+	ORG	$08B1
+
+BANNER	LDX	#TITLE		LOAD X WITH MSG ADDR
+	JSR	OUTSTR		GO PRINT IT AND COME BACK
+	JMP	$0205		JUMP TO COLD START BEGIN
+
+TITLE	FCB	$0D,$0A
+	FCC	"GAME 09 - by Makoto Fujiwara"
+	FCB	$0D,$0A
+	FCC	"(c) 1981 ASCII Publishing"
+	FCB	$0D,$0A,$00
+	FCC	"Original 6800: Hiroshi Ohnishi, 1978"
